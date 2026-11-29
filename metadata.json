@@ -1,0 +1,6 @@
+{
+  "name": "ADIX Media | وكالة الحلول الرقمية والتجارب ثلاثية الأبعاد",
+  "description": "وكالة ADIX Media الرقمية — نحوّل أفكارك إلى تجربة رقمية ثلاثية الأبعاد عبر إدارة السوشيال ميديا، المتاجر الإلكترونية المتكاملة، تصميم المواقع الاحترافية، وتحويل المواقع لتطبيقات أندرويد.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
