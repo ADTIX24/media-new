@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ADIX_SERVICES,
   ContactFormInput,
@@ -7,6 +7,7 @@ import {
   ServiceItem,
   validateContactForm,
 } from './utils/agencyLogic';
+import { DEFAULT_ADIX_LOGO_DATA_URL } from './utils/defaultLogoData';
 import { Hero3DCanvas } from './components/Hero3DCanvas';
 import { HeroOrbitingIcons } from './components/HeroOrbitingIcons';
 import { ServiceCard3D } from './components/ServiceCard3D';
@@ -27,15 +28,16 @@ interface SubmittedTicket {
 }
 
 export default function App() {
-  // Saved Transparent Logo State from localStorage (unchanged)
-  const [activeLogoDataUrl] = useState<string | null>(() => {
+  // Official Cut-Out Transparent Logo (ADIX__1__015c0e22.png) with exact color fidelity
+  const [activeLogoDataUrl] = useState<string | null>(() => DEFAULT_ADIX_LOGO_DATA_URL);
+
+  useEffect(() => {
     try {
-      const saved = window.localStorage.getItem(LOGO_STORAGE_KEY);
-      return isValidLogoDataUrl(saved) ? saved : null;
+      window.localStorage.setItem(LOGO_STORAGE_KEY, DEFAULT_ADIX_LOGO_DATA_URL);
     } catch {
-      return null;
+      // Ignore storage access errors
     }
-  });
+  }, []);
 
   // Contact Form State
   const [formData, setFormData] = useState<ContactFormInput>({

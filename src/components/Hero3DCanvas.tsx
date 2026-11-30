@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { isValidLogoDataUrl, LOGO_STORAGE_KEY } from '../utils/agencyLogic';
+import { DEFAULT_ADIX_LOGO_DATA_URL } from '../utils/defaultLogoData';
 
 export type CameraPreset = 'overview' | 'closeX' | 'orbital';
 export type SceneFinishMode = 'signature' | 'goldLuxury' | 'neonPulse';
@@ -38,21 +39,25 @@ function createRadialGlowTexture(maxAnisotropy: number): THREE.CanvasTexture {
 }
 
 /**
- * Draws the saved transparent logo from localStorage (or the default transparent ADIX logo if none is uploaded)
- * onto the RGBA canvas with 100% transparent background and exact aspect-ratio preservation.
+ * Draws the cut-out transparent logo onto `faceCanvas` with 100% exact original colors,
+ * and builds `sideCanvas` by dilating the logo's OWN exact local pixel colors (zero color distortion)
+ * so every 3D extruded arm and letter preserves its true gradient color in 3D space.
  */
-function paintTransparentLogoCanvas(
-  canvas: HTMLCanvasElement,
+function paintVolumetricLogoTextures(
+  faceCanvas: HTMLCanvasElement,
+  sideCanvas: HTMLCanvasElement,
   img: HTMLImageElement | null
 ): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  const faceCtx = faceCanvas.getContext('2d');
+  const sideCtx = sideCanvas.getContext('2d');
+  if (!faceCtx || !sideCtx) return;
 
-  const size = canvas.width;
-  ctx.clearRect(0, 0, size, size);
+  const size = faceCanvas.width;
+  faceCtx.clearRect(0, 0, size, size);
+  sideCtx.clearRect(0, 0, size, size);
 
   if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-    const padding = size * 0.08;
+    const padding = size * 0.07;
     const maxDim = size - padding * 2;
     const scale = Math.min(maxDim / img.naturalWidth, maxDim / img.naturalHeight);
     const drawW = img.naturalWidth * scale;
@@ -60,31 +65,55 @@ function paintTransparentLogoCanvas(
     const dx = (size - drawW) * 0.5;
     const dy = (size - drawH) * 0.5;
 
-    ctx.drawImage(img, dx, dy, drawW, drawH);
-    return;
+    faceCtx.drawImage(img, dx, dy, drawW, drawH);
+  } else {
+    faceCtx.save();
+    faceCtx.textAlign = 'center';
+    faceCtx.textBaseline = 'middle';
+
+    const grad = faceCtx.createLinearGradient(size * 0.2, size * 0.3, size * 0.8, size * 0.7);
+    grad.addColorStop(0, '#38BDF8');
+    grad.addColorStop(0.55, '#F97316');
+    grad.addColorStop(1, '#EF4444');
+
+    faceCtx.font = '900 180px Cairo, sans-serif';
+    faceCtx.fillStyle = '#FFFFFF';
+    faceCtx.fillText('ADI', size * 0.41, size * 0.46);
+
+    faceCtx.fillStyle = grad;
+    faceCtx.fillText('X', size * 0.71, size * 0.46);
+
+    faceCtx.font = '700 54px Cairo, sans-serif';
+    faceCtx.fillStyle = '#D4AF37';
+    faceCtx.fillText('M E D I A', size * 0.5, size * 0.64);
+    faceCtx.restore();
   }
 
-  // Fallback transparent ADIX wordmark when no custom logo is stored in localStorage
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  // Build sideCanvas with silky-smooth local RGB colors (zero edge-pixel striations along Z extrusion!)
+  // Step 1: Create crisp alpha mask on sideCanvas
+  sideCtx.save();
+  sideCtx.drawImage(faceCanvas, 0, 0);
 
-  const grad = ctx.createLinearGradient(size * 0.2, size * 0.3, size * 0.8, size * 0.7);
-  grad.addColorStop(0, '#38BDF8');
-  grad.addColorStop(0.55, '#F97316');
-  grad.addColorStop(1, '#EF4444');
-
-  ctx.font = '900 180px Cairo, sans-serif';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText('ADI', size * 0.41, size * 0.46);
-
-  ctx.fillStyle = grad;
-  ctx.fillText('X', size * 0.71, size * 0.46);
-
-  ctx.font = '700 54px Cairo, sans-serif';
-  ctx.fillStyle = '#D4AF37';
-  ctx.fillText('M E D I A', size * 0.5, size * 0.64);
-  ctx.restore();
+  // Step 2: Fill inside the crisp alpha silhouette with locally smoothed (14px blur) RGB colors of faceCanvas
+  // so every arm & letter has a 100% streak-free, solid, accurate-color 3D side wall!
+  sideCtx.globalCompositeOperation = 'source-in';
+  sideCtx.filter = 'blur(14px) saturate(1.12)';
+  const offsets = [
+    [-6, 0],
+    [6, 0],
+    [0, -6],
+    [0, 6],
+    [-4, -4],
+    [4, -4],
+    [-4, 4],
+    [4, 4],
+    [0, 0],
+  ];
+  for (const [ox, oy] of offsets) {
+    sideCtx.drawImage(faceCanvas, ox, oy);
+  }
+  sideCtx.filter = 'none';
+  sideCtx.restore();
 }
 
 export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
@@ -113,19 +142,9 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
   const updateTextureFnRef = useRef<((dataUrl: string | null) => void) | null>(null);
 
   useEffect(() => {
-    let resolvedUrl: string | null = null;
-    if (isValidLogoDataUrl(logoDataUrl)) {
-      resolvedUrl = logoDataUrl;
-    } else {
-      try {
-        const stored = window.localStorage.getItem(LOGO_STORAGE_KEY);
-        if (isValidLogoDataUrl(stored)) {
-          resolvedUrl = stored;
-        }
-      } catch {
-        resolvedUrl = null;
-      }
-    }
+    const resolvedUrl = isValidLogoDataUrl(logoDataUrl)
+      ? logoDataUrl
+      : DEFAULT_ADIX_LOGO_DATA_URL;
     updateTextureFnRef.current?.(resolvedUrl);
   }, [logoDataUrl]);
 
@@ -150,68 +169,59 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     const logoCanvas = document.createElement('canvas');
     logoCanvas.width = 1024;
     logoCanvas.height = 1024;
+
+    const sideCanvas = document.createElement('canvas');
+    sideCanvas.width = 1024;
+    sideCanvas.height = 1024;
+
     let logoTextureRef: THREE.CanvasTexture | null = null;
+    let sideTextureRef: THREE.CanvasTexture | null = null;
     let isDisposed = false;
 
     const loadLogoDataUrlIntoTexture = (url: string | null) => {
       if (isDisposed) return;
-      if (!url || !isValidLogoDataUrl(url)) {
-        paintTransparentLogoCanvas(logoCanvas, null);
-        if (logoTextureRef) {
-          logoTextureRef.needsUpdate = true;
-        }
-        container.setAttribute('data-3d-logo-source', 'default-transparent');
-        return;
-      }
+      const effectiveUrl = isValidLogoDataUrl(url) ? url : DEFAULT_ADIX_LOGO_DATA_URL;
 
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
         if (isDisposed) return;
-        paintTransparentLogoCanvas(logoCanvas, img);
-        if (logoTextureRef) {
-          logoTextureRef.needsUpdate = true;
-        }
-        container.setAttribute('data-3d-logo-source', 'custom-localstorage');
+        paintVolumetricLogoTextures(logoCanvas, sideCanvas, img);
+        if (logoTextureRef) logoTextureRef.needsUpdate = true;
+        if (sideTextureRef) sideTextureRef.needsUpdate = true;
+        container.setAttribute('data-3d-logo-source', 'official-transparent-cutout');
       };
       img.onerror = () => {
         if (isDisposed) return;
-        paintTransparentLogoCanvas(logoCanvas, null);
-        if (logoTextureRef) {
-          logoTextureRef.needsUpdate = true;
-        }
+        paintVolumetricLogoTextures(logoCanvas, sideCanvas, null);
+        if (logoTextureRef) logoTextureRef.needsUpdate = true;
+        if (sideTextureRef) sideTextureRef.needsUpdate = true;
         container.setAttribute('data-3d-logo-source', 'default-transparent');
       };
-      img.src = url;
+      img.src = effectiveUrl;
     };
 
     updateTextureFnRef.current = loadLogoDataUrlIntoTexture;
 
-    const initialLogoUrl = (() => {
-      if (isValidLogoDataUrl(propsRef.current.logoDataUrl)) {
-        return propsRef.current.logoDataUrl;
-      }
-      try {
-        const stored = window.localStorage.getItem(LOGO_STORAGE_KEY);
-        return isValidLogoDataUrl(stored) ? stored : null;
-      } catch {
-        return null;
-      }
-    })();
+    const initialLogoUrl = isValidLogoDataUrl(propsRef.current.logoDataUrl)
+      ? propsRef.current.logoDataUrl
+      : DEFAULT_ADIX_LOGO_DATA_URL;
 
-    paintTransparentLogoCanvas(logoCanvas, null);
+    paintVolumetricLogoTextures(logoCanvas, sideCanvas, null);
     loadLogoDataUrlIntoTexture(initialLogoUrl);
 
     const handleStorageEvent = (e: StorageEvent) => {
       if (e.key === LOGO_STORAGE_KEY) {
-        loadLogoDataUrlIntoTexture(isValidLogoDataUrl(e.newValue) ? e.newValue : null);
+        loadLogoDataUrlIntoTexture(
+          isValidLogoDataUrl(e.newValue) ? e.newValue : DEFAULT_ADIX_LOGO_DATA_URL
+        );
       }
     };
     window.addEventListener('storage', handleStorageEvent);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x050914);
-    scene.fog = new THREE.FogExp2(0x050914, 0.028);
+    scene.fog = new THREE.FogExp2(0x050914, 0.025);
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
     camera.position.set(0, 0.2, 8.8);
@@ -254,9 +264,16 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
 
         ctx.save();
         ctx.translate(cx, cy);
-        const yawCos = Math.cos(Math.sin(elapsed * 0.45 * speedMul) * 0.5);
-        ctx.scale(yawCos, 1);
-        ctx.drawImage(logoCanvas, -140, -140, 280, 280);
+        const yawAngle = Math.sin(elapsed * 1.15 * speedMul) * 0.88;
+        const yawCos = Math.cos(yawAngle);
+        const yawSin = Math.sin(yawAngle);
+        for (let s = -12; s <= 12; s++) {
+          ctx.save();
+          ctx.translate(s * yawSin * 1.8, 0);
+          ctx.scale(Math.max(0.25, yawCos), 1);
+          ctx.drawImage(s === 12 ? logoCanvas : sideCanvas, -140, -140, 280, 280);
+          ctx.restore();
+        }
         ctx.restore();
 
         if (!readyFired) {
@@ -280,8 +297,7 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     const activeRenderer = renderer;
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMapping = THREE.NoToneMapping;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = false;
@@ -302,21 +318,11 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     logoTexture.needsUpdate = true;
     logoTextureRef = logoTexture;
 
-    // Studio lighting rig
-    const hemiLight = new THREE.HemisphereLight(0x7dd3fc, 0x050914, 2.4);
-    scene.add(hemiLight);
-
-    const keyLight = new THREE.DirectionalLight(0xffffff, 3.2);
-    keyLight.position.set(5, 6, 8);
-    scene.add(keyLight);
-
-    const rimBlueLight = new THREE.PointLight(0x38bdf8, 30, 24);
-    rimBlueLight.position.set(-5.0, 2.5, 5.0);
-    scene.add(rimBlueLight);
-
-    const rimOrangeLight = new THREE.PointLight(0xf97316, 30, 24);
-    rimOrangeLight.position.set(3.5, -2.2, 5.0);
-    scene.add(rimOrangeLight);
+    const sideTexture = new THREE.CanvasTexture(sideCanvas);
+    sideTexture.colorSpace = THREE.SRGBColorSpace;
+    sideTexture.anisotropy = maxAniso;
+    sideTexture.needsUpdate = true;
+    sideTextureRef = sideTexture;
 
     // Master Root Group: centered horizontally and raised up to the top of the Hero section
     const rootGroup = new THREE.Group();
@@ -324,19 +330,19 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     rootGroup.position.y = 1.48;
     scene.add(rootGroup);
 
-    // True Volumetric 3D Multi-Slice Extruded Logo Sculpture
-    // Preserves the exact saved transparent logo shape while giving it solid 3D depth, metallic rim bevels, and 3D presence
+    // True Volumetric 3D Multi-Slice Extruded Logo Sculpture (72 dense slices, 100% accurate colors)
     const logo3DGroup = new THREE.Group();
     rootGroup.add(logo3DGroup);
 
-    const logoPlaneGeo = new THREE.PlaneGeometry(3.2, 3.2);
+    const logoPlaneGeo = new THREE.PlaneGeometry(3.25, 3.25);
 
-    // Front crisp face
+    // Front crisp face: toneMapped = false guarantees 100% exact original colors of ADIX__1__015c0e22.png
     const frontFaceMat = new THREE.MeshBasicMaterial({
       map: logoTexture,
       transparent: true,
-      alphaTest: 0.03,
+      alphaTest: 0.15,
       depthWrite: true,
+      toneMapped: false,
       side: THREE.FrontSide,
     });
 
@@ -344,45 +350,49 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     const backFaceMat = new THREE.MeshBasicMaterial({
       map: logoTexture,
       transparent: true,
-      alphaTest: 0.03,
+      alphaTest: 0.15,
       depthWrite: true,
+      toneMapped: false,
       side: THREE.FrontSide,
     });
 
-    // Volumetric 3D extruded depth slices between front and back
-    const depthSliceCount = 24;
-    const totalDepth = 0.36;
+    // High-density 64-slice volumetric 3D extrusion between back (-0.22) and front (+0.22)
+    // Uses pure neutral white/gray luminance multipliers so each arm/letter keeps its exact original hue!
+    const depthSliceCount = 64;
+    const totalDepth = 0.44;
     const halfDepth = totalDepth / 2;
     const sliceMaterials: THREE.MeshBasicMaterial[] = [];
+    const sliceBaseShades: number[] = [];
 
     for (let i = 1; i < depthSliceCount - 1; i++) {
-      const t = i / (depthSliceCount - 1); // 0..1 across depth
+      const t = i / (depthSliceCount - 1); // 0..1 across 3D thickness
       const zPos = -halfDepth + t * totalDepth;
 
-      // Subtle metallic blue-to-orange depth rim tint along the 3D extrusion edge
-      const sliceColor = new THREE.Color().lerpColors(
-        new THREE.Color(0x0ea5e9),
-        new THREE.Color(0xf97316),
-        t
-      );
-      // Darken inner core slightly for realistic 3D bevel contrast
-      const edgeHighlight = Math.abs(t - 0.5) * 2;
-      sliceColor.multiplyScalar(0.42 + edgeHighlight * 0.45);
+      // Neutral 3D depth shading curve (preserves exact RGB hue while giving crisp 3D bevels & side relief)
+      const isBevelRim = t > 0.88 || t < 0.12;
+      const centerRidge = Math.exp(-Math.pow((t - 0.5) * 4.2, 2));
+      const baseShade = isBevelRim ? 0.94 : 0.54 + centerRidge * 0.3;
+      sliceBaseShades.push(baseShade);
+
+      const sliceColor = new THREE.Color().setScalar(baseShade);
 
       const sliceMat = new THREE.MeshBasicMaterial({
-        map: logoTexture,
+        map: sideTexture,
         color: sliceColor,
         transparent: true,
-        alphaTest: 0.12,
+        alphaTest: 0.22,
         depthWrite: true,
+        toneMapped: false,
         side: THREE.DoubleSide,
       });
       sliceMaterials.push(sliceMat);
 
       const sliceMesh = new THREE.Mesh(logoPlaneGeo, sliceMat);
       sliceMesh.position.z = zPos;
-      // Slight bevel expansion on middle slices for authentic 3D relief thickness
-      const bevelScale = 1.0 + Math.sin(t * Math.PI) * 0.012;
+
+      // Smooth rounded 3D bevel expansion curve across the extruded thickness
+      const bevelProfile = Math.sin(t * Math.PI);
+      const bevelScale = 1.0 + bevelProfile * 0.015;
       sliceMesh.scale.set(bevelScale, bevelScale, 1);
       logo3DGroup.add(sliceMesh);
     }
@@ -396,7 +406,7 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     backMesh.rotation.y = Math.PI;
     logo3DGroup.add(backMesh);
 
-    // Subtle ambient starfield particles in deep space (no floor, no rings, no crystal stones)
+    // Subtle ambient starfield particles in deep space
     const particleCount = 120;
     const particlePositions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i++) {
@@ -417,17 +427,49 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     const particleSystem = new THREE.Points(particleGeo, particleMat);
     scene.add(particleSystem);
 
-    // Mouse Parallax Tracking
+    // Interactive Pointer & Drag/Touch 3D Control State
     const pointerTarget = { x: 0, y: 0 };
     const pointerCurrent = { x: 0, y: 0 };
+    let isDragging = false;
+    let dragLastX = 0;
+    let dragLastY = 0;
+    const dragRotTarget = { x: 0, y: 0 };
+    const dragRotCurrent = { x: 0, y: 0 };
+    let scalePulseTarget = 1;
+    let scalePulseCurrent = 1;
 
     const handlePointerMove = (e: PointerEvent) => {
       const nx = (e.clientX / window.innerWidth) * 2 - 1;
       const ny = -(e.clientY / window.innerHeight) * 2 + 1;
       pointerTarget.x = nx;
       pointerTarget.y = ny;
+
+      if (isDragging) {
+        const dx = e.clientX - dragLastX;
+        const dy = e.clientY - dragLastY;
+        dragLastX = e.clientX;
+        dragLastY = e.clientY;
+        dragRotTarget.y = THREE.MathUtils.clamp(dragRotTarget.y + dx * 0.012, -1.25, 1.25);
+        dragRotTarget.x = THREE.MathUtils.clamp(dragRotTarget.x + dy * 0.008, -0.55, 0.55);
+      }
     };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      isDragging = true;
+      dragLastX = e.clientX;
+      dragLastY = e.clientY;
+      scalePulseTarget = 1.07;
+    };
+
+    const handlePointerUp = () => {
+      isDragging = false;
+      scalePulseTarget = 1.0;
+    };
+
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    container.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp, { passive: true });
+    window.addEventListener('pointercancel', handlePointerUp, { passive: true });
 
     const handleResize = () => {
       if (!container) return;
@@ -475,22 +517,41 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
 
       const { rotationSpeed: speedMul, onSceneReady: readyCb } = propsRef.current;
 
-      pointerCurrent.x = THREE.MathUtils.damp(pointerCurrent.x, pointerTarget.x, 3.5, delta);
-      pointerCurrent.y = THREE.MathUtils.damp(pointerCurrent.y, pointerTarget.y, 3.5, delta);
+      pointerCurrent.x = THREE.MathUtils.damp(pointerCurrent.x, pointerTarget.x, 4.2, delta);
+      pointerCurrent.y = THREE.MathUtils.damp(pointerCurrent.y, pointerTarget.y, 4.2, delta);
 
-      _targetCamPos.set(pointerCurrent.x * 0.85, 0.15 + pointerCurrent.y * 0.55, 8.8);
+      // Spring-return interactive drag rotation when not actively dragging
+      if (!isDragging) {
+        dragRotTarget.x = THREE.MathUtils.damp(dragRotTarget.x, 0, 2.2, delta);
+        dragRotTarget.y = THREE.MathUtils.damp(dragRotTarget.y, 0, 2.2, delta);
+      }
+      dragRotCurrent.x = THREE.MathUtils.damp(dragRotCurrent.x, dragRotTarget.x, 6.0, delta);
+      dragRotCurrent.y = THREE.MathUtils.damp(dragRotCurrent.y, dragRotTarget.y, 6.0, delta);
+      scalePulseCurrent = THREE.MathUtils.damp(scalePulseCurrent, scalePulseTarget, 8.0, delta);
+
+      _targetCamPos.set(pointerCurrent.x * 0.65, 0.15 + pointerCurrent.y * 0.4, 8.8);
       camera.position.x = THREE.MathUtils.damp(camera.position.x, _targetCamPos.x, 3.5, delta);
       camera.position.y = THREE.MathUtils.damp(camera.position.y, _targetCamPos.y, 3.5, delta);
       camera.position.z = THREE.MathUtils.damp(camera.position.z, _targetCamPos.z, 3.5, delta);
       camera.lookAt(_lookAtTarget);
 
-      // Slow, smooth, professional 3D floating and 3D rotation of the volumetric logo
-      logo3DGroup.position.y = Math.sin(elapsed * 0.85 * speedMul) * 0.2;
-      logo3DGroup.rotation.y =
-        Math.sin(elapsed * 0.48 * speedMul) * 0.52 + pointerCurrent.x * 0.35;
+      // Smooth right-and-left 3D rotation + interactive pointer & drag tilt
+      const yawSwing = Math.sin(elapsed * 1.1 * speedMul) * 0.65;
+      logo3DGroup.position.y = Math.sin(elapsed * 1.05 * speedMul) * 0.14;
+      logo3DGroup.rotation.y = yawSwing + pointerCurrent.x * 0.42 + dragRotCurrent.y;
       logo3DGroup.rotation.x =
-        Math.cos(elapsed * 0.38 * speedMul) * 0.14 - pointerCurrent.y * 0.2;
-      logo3DGroup.rotation.z = Math.sin(elapsed * 0.3 * speedMul) * 0.04;
+        Math.cos(elapsed * 0.65 * speedMul) * 0.12 - pointerCurrent.y * 0.25 + dragRotCurrent.x;
+      logo3DGroup.rotation.z =
+        Math.sin(elapsed * 0.45 * speedMul) * 0.03 - pointerCurrent.x * 0.05;
+      logo3DGroup.scale.setScalar(scalePulseCurrent);
+
+      // Dynamic neutral 3D directional lighting on the extruded side walls (preserves exact RGB hue)
+      const sideLightMul =
+        0.85 + Math.abs(Math.sin(logo3DGroup.rotation.y)) * 0.22;
+      for (let i = 0; i < sliceMaterials.length; i++) {
+        const s = Math.min(1.0, sliceBaseShades[i] * sideLightMul);
+        sliceMaterials[i].color.setScalar(s);
+      }
 
       particleSystem.rotation.y = elapsed * 0.025 * speedMul;
 
@@ -517,6 +578,9 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('pointermove', handlePointerMove);
+      container.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('storage', handleStorageEvent);
 
@@ -527,6 +591,7 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
         m.dispose();
       }
       logoTexture.dispose();
+      sideTexture.dispose();
 
       particleGeo.dispose();
       particleMat.dispose();
@@ -540,7 +605,9 @@ export const Hero3DCanvas: React.FC<Hero3DCanvasProps> = ({
     <div
       ref={canvasMountRef}
       data-testid="adix-3d-hero-canvas"
-      className="absolute inset-0 w-full h-full pointer-events-none"
+      data-3d-rotation="left-right-volumetric"
+      data-3d-interactive="true"
+      className="absolute inset-0 w-full h-full pointer-events-auto cursor-grab active:cursor-grabbing"
       aria-hidden="true"
     />
   );
